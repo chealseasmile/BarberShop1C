@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>CRM — аналитика закупок</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f4f6fa;color:#17233a;font:15px system-ui,sans-serif}main{max-width:1180px;margin:auto;padding:28px}h1{font-size:28px;margin:0 0 6px}h2{font-size:18px;margin:0 0 16px}p{line-height:1.55}.muted{color:#53647b}header{margin-bottom:20px}.filters,.panel,.metric{background:white;border:1px solid #dfe5ed;border-radius:12px;padding:18px}.filters{display:flex;flex-wrap:wrap;gap:14px;align-items:end}label{display:grid;gap:6px;color:#42536a;font-size:13px}input,select,button{padding:9px;border:1px solid #bdc9d8;border-radius:6px;background:white;color:#17233a;font:inherit;max-width:100%}button{background:#2059a3;color:white;cursor:pointer}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px;margin:16px 0}.metric b{display:block;font-size:25px;margin-top:8px}.two{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:14px;margin-bottom:14px}.barrow{display:grid;grid-template-columns:minmax(85px,1fr) 2fr 95px;align-items:center;gap:8px;margin:12px 0;font-size:13px}.track{background:#e8eef5;height:13px;border-radius:6px;overflow:hidden}.bar{height:100%;background:#2867ac;border-radius:6px}table{border-collapse:collapse;width:100%;min-width:660px}th,td{text-align:left;padding:10px;border-bottom:1px solid #e6ebf2}th{font-size:12px;color:#53647b}td{font-size:13px}.scroll{overflow:auto}.late{color:#a32a32}#message{min-height:1.5em}
+</style><main><header><h1>Управление закупками</h1><p class="muted">Аналитическая панель • учебный прототип • ручная загрузка CSV</p></header>
+<div class="filters"><label>Выгрузка CSV<input id="file" type="file" accept=".csv,text/csv"></label><label>Дата заказа с<input id="from" type="date"></label><label>по<input id="to" type="date"></label><label>Поставщик<select id="supplier"><option value="">Все</option></select></label><label>Контрольная дата<input id="asof" type="date" value="2026-12-11"></label><button id="reset">Сбросить фильтры</button></div><p id="message" class="muted" role="status">Загрузите demo.csv или свою выгрузку по указанному формату.</p>
+<div id="metrics" class="grid"></div><div class="two"><section class="panel"><h2>Сумма заказов по месяцам, ₽</h2><div id="months"></div></section><section class="panel"><h2>Сумма заказов по поставщикам, ₽</h2><div id="suppliers"></div></section></div>
+<section class="panel"><h2>Открытые позиции и контроль сроков</h2><div class="scroll"><table><thead><tr><th>Заказ</th><th>Поставщик</th><th>Товар</th><th>Осталось</th><th>План</th><th>Контроль</th></tr></thead><tbody id="open"></tbody></table></div></section><p class="muted">Суммы относятся к заказанным объемам, а не к фактической оплате. Черновики и отмененные заказы исключены. Исполнение рассчитано по количеству единиц, поэтому сравнивайте его по однородным товарам; соблюдение сроков — по завершенным позициям. Контрольная дата сравнивается с текущим состоянием загруженной выгрузки и не восстанавливает историческое состояние.</p></main>
+<script>
+"use strict";
+const $=id=>document.getElementById(id), rub=new Intl.NumberFormat("ru-RU",{style:"currency",currency:"RUB",maximumFractionDigits:2}), num=new Intl.NumberFormat("ru-RU",{maximumFractionDigits:2});
+let data=[];
+function node(tag,text){const e=document.createElement(tag);if(text!==undefined)e.textContent=text;return e}
+function parse(text){
+ const records=[];let row=[],cell="",quoted=false;const s=text.replace(/^\uFEFF/,"");
+ for(let i=0;i<s.length;i++){const c=s[i];if(c==='"'){if(quoted&&s[i+1]==='"'){cell+='"';i++}else quoted=!quoted}
+ else if(c===";"&&!quoted){row.push(cell);cell=""}
+ else if((c==="\n"||c==="\r")&&!quoted){if(c==="\r"&&s[i+1]==="\n")i++;row.push(cell);if(row.some(v=>v.trim()))records.push(row);row=[];cell=""}else cell+=c}
+ if(quoted)throw Error("Незакрытые кавычки в CSV");row.push(cell);if(row.some(v=>v.trim()))records.push(row);
+ const header="order;date;supplier;product;quantity;price;received;due;completed;status".split(";");
+ if(!records.length||records.shift().map(x=>x.trim()).join(";")!==header.join(";"))throw Error("Неверные заголовки CSV; используйте demo.csv как шаблон.");
+ const statuses=["Черновик","Согласован","Заказан","ЧастичноПолучен","Получен","Отменен"];
+ const validDate=v=>/^\d{4}-\d{2}-\d{2}$/.test(v)&&!isNaN(Date.parse(v))&&new Date(v).toISOString().slice(0,10)===v;
+ return records.map((r,i)=>{
+  if(r.length!==header.length)throw Error("Строка "+(i+2)+": неверное число полей");
+  const o=Object.fromEntries(header.map((h,j)=>[h,r[j].trim()]));
+  for(const k of ["quantity","price","received"]){if(!o[k]||!/^\d+(?:[.,]\d+)?$/.test(o[k]))throw Error("Строка "+(i+2)+": неверное число "+k);o[k]=Number(o[k].replace(",","."));if(!Number.isFinite(o[k]))throw Error("Слишком большое число");}
+  if(!o.order||!o.supplier||!o.product||!validDate(o.date)||!validDate(o.due)||(o.completed&&!validDate(o.completed))||!statuses.includes(o.status)||o.quantity<=0||o.received>o.quantity||o.due<o.date||(o.completed&&(o.completed<o.date||o.received!==o.quantity))||(o.received===o.quantity&&!o.completed)||(o.status==="Получен"&&o.received!==o.quantity)||!Number.isFinite(o.quantity*o.price))throw Error("Строка "+(i+2)+": проверьте даты, статус, количества и цену.");
+  return o;
+ });
+}
+function group(rows,key){const m=new Map();for(const r of rows){const k=key(r);m.set(k,(m.get(k)||0)+r.quantity*r.price)}return [...m]}
+function bars(id,rows){const el=$(id);el.replaceChildren();if(!rows.length){el.append(node("p","Нет данных"));return}const max=Math.max(1,...rows.map(r=>r[1]));for(const [name,value] of rows){const line=node("div");line.className="barrow";const track=node("div");track.className="track";const bar=node("div");bar.className="bar";bar.style.width=(value/max*100)+"%";track.append(bar);line.append(node("span",name),track,node("span",num.format(value)));el.append(line)}}
+function render(){
+ const from=$("from").value,to=$("to").value,supplier=$("supplier").value,asof=$("asof").value;
+ const rows=data.filter(r=>!["Черновик","Отменен"].includes(r.status)&&(!from||r.date>=from)&&(!to||r.date<=to)&&(!supplier||r.supplier===supplier));
+ const sum=rows.reduce((s,r)=>s+r.quantity*r.price,0),qty=rows.reduce((s,r)=>s+r.quantity,0),received=rows.reduce((s,r)=>s+r.received,0);
+ const open=rows.filter(r=>r.received<r.quantity),late=open.filter(r=>asof&&r.due<asof),done=rows.filter(r=>r.received===r.quantity&&r.completed),on=done.filter(r=>r.completed<=r.due);
+ const pct=(a,b)=>b?num.format(a/b*100)+"%":"—";
+ const metrics=[["Сумма заказов",rub.format(sum)],["Заказы",new Set(rows.map(r=>r.order)).size],["Исполнение, ед.",pct(received,qty)],["Позиции с просрочкой",asof?late.length:"—"],["Поставки в срок",pct(on.length,done.length)]];
+ $("metrics").replaceChildren(...metrics.map(([k,v])=>{const el=node("div");el.className="metric";el.append(node("span",k),node("b",v));return el}));
+ bars("months",group(rows,r=>r.date.slice(0,7)).sort((a,b)=>a[0].localeCompare(b[0])));
+ bars("suppliers",group(rows,r=>r.supplier).sort((a,b)=>b[1]-a[1]));
+ $("open").replaceChildren(...open.sort((a,b)=>a.due.localeCompare(b.due)).map(r=>{const tr=node("tr");const expired=asof&&r.due<asof;for(const value of [r.order,r.supplier,r.product,num.format(r.quantity-r.received),r.due,!asof?"Нет даты":expired?"Просрочено":"Ожидается"]){tr.append(node("td",value))}if(expired)tr.lastChild.className="late";return tr}));
+ if(!open.length){const tr=node("tr"),td=node("td","Нет открытых позиций");td.colSpan=6;tr.append(td);$("open").append(tr)}
+}
+$("file").addEventListener("change",async e=>{if(!e.target.files.length)return;try{data=parse(await e.target.files[0].text());$("supplier").replaceChildren(new Option("Все",""),...[...new Set(data.map(r=>r.supplier))].sort().map(v=>new Option(v,v)));$("message").textContent="Загружено позиций: "+data.length+". Источник: "+e.target.files[0].name;render()}catch(error){data=[];$("supplier").replaceChildren(new Option("Все",""));$("message").textContent="Ошибка: "+error.message;render()}});
+for(const k of ["from","to","supplier","asof"])$(k).addEventListener("change",render);
+$("reset").addEventListener("click",()=>{$("from").value="";$("to").value="";$("supplier").value="";$("asof").value="2026-12-11";render()});
+render();
+</script></html>
